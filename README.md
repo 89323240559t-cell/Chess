@@ -12,4 +12,4 @@
 - TensorFlow.js 4.22.0, Apache-2.0
 - chess.js 1.4.0, BSD-2-Clause
 
-Исходный код приложения лежит в `src/`, готовая страница — `index.html`.
+Исходный код приложения лежит в `src/`, готовая страница — `index.html` и файлы в `assets/` (собираются скриптом `src/build_web.py`).
