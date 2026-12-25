@@ -882,5 +882,6 @@ try {
   if (pgn) { const g = new Chess(); g.loadPgn(pgn); S.game = g; S.turn = g.turn(); S.lastMove = g.history().slice(-1)[0] || ''; }
 } catch { store.del('game'); }
 engine.init(); updateButtons(); showResult(); loop(); perceive(); showKeyState();
+Object.assign($('enter'), { disabled: false, textContent: 'Открыть камеру' }); $('enter').style.opacity = 1;
 Brain.load().then(b => { if (b === 'cpu') say('Нет аппаратного ускорения: распознавание будет медленным.'); })
   .catch(e => say('Нейросети не загрузились: ' + e.message));

@@ -51,7 +51,8 @@ h1{font-size:26px}.mut{color:var(--mut);font-size:13px}
 <section id="setup">
   <h1>♞ Gemini Chess Vision</h1>
   <p class="mut">Распознавание доски и фигур и расчёт ходов работают на самом телефоне. Ключ и интернет для этого не нужны.</p>
-  <button class="pri" id="enter">Открыть камеру</button>
+  <button class="pri" id="enter" disabled style="opacity:.6">Загрузка приложения (15 МБ)… подождите</button>
+  <div id="boot" class="err"></div>
   <details>
     <summary class="mut">Необязательно: ключ Groq для кнопки «Объяснить»</summary>
     <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
@@ -66,6 +67,12 @@ h1{font-size:26px}.mut{color:var(--mut);font-size:13px}
   <p class="mut">Помощник предназначен для разбора и тренировки. В партии против человека без его согласия подсказки движка — нарушение правил.</p>
   <p class="mut">Открытые компоненты: Stockfish.js (GPLv3), модели распознавания ChessCam © Pbatch (AGPL-3.0), TensorFlow.js (Apache-2.0), chess.js (BSD).</p>
 </section>
+
+<script>
+// выполняется до загрузки тяжёлой части: любая ошибка видна на экране, а не только в консоли
+addEventListener('error', e => { document.getElementById('boot').textContent = 'Ошибка: ' + e.message + (e.lineno ? ' (строка ' + e.lineno + ')' : ''); });
+addEventListener('load', () => { const b = document.getElementById('enter'); if (b.disabled) { b.textContent = 'Приложение не запустилось'; const m = document.getElementById('boot'); if (!m.textContent) m.textContent = 'Файл загрузился не полностью или браузер не поддерживается. Обновите страницу в Chrome.'; } });
+</script>
 
 <main id="app" class="hide">
   <video id="video" playsinline muted autoplay></video>
