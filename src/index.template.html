@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src https://api.groq.com; style-src 'unsafe-inline'; img-src data: blob:; media-src blob: mediastream:; base-uri 'none'; form-action 'none'">
+<title>Gemini Chess Vision</title>
+<style>
+:root{--bg:#0b0f14;--card:#151b23;--line:#283241;--fg:#e8eef5;--mut:#8b98a9;--acc:#35d07f;--bad:#ff5c67;--warn:#ffc14d}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,Roboto,sans-serif;overflow:hidden;overscroll-behavior:none}
+button,input,select{font:inherit;color:inherit}
+button{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:11px 10px;min-height:46px}
+button:active{transform:scale(.97)}
+button.pri{background:var(--acc);border-color:var(--acc);color:#05160c;font-weight:700}
+input,select{width:100%;background:#0f141b;border:1px solid var(--line);border-radius:12px;padding:12px}
+.hide{display:none!important}
+#setup{position:fixed;inset:0;overflow:auto;padding:28px 20px;display:flex;flex-direction:column;gap:14px;max-width:520px;margin:auto}
+h1{font-size:26px}.mut{color:var(--mut);font-size:13px}
+.err{color:var(--bad)}
+#app{position:fixed;inset:0}
+#video,#overlay{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;object-position:center}
+#overlay{touch-action:none}
+#top{position:absolute;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top) + 8px) 10px 8px;display:flex;gap:6px;align-items:center;pointer-events:none}
+.chip{background:rgba(11,15,20,.82);border:1px solid var(--line);border-radius:99px;padding:6px 11px;font-size:13px;pointer-events:auto}
+.dot{display:inline-block;width:9px;height:9px;border-radius:9px;background:var(--bad);margin-right:6px}
+#evalbar{position:absolute;left:6px;top:64px;width:9px;height:34%;background:#222;border-radius:6px;overflow:hidden;border:1px solid var(--line)}
+#evalfill{position:absolute;bottom:0;left:0;right:0;height:50%;background:#f3f3f3;transition:height .4s}
+#panel.min>:not(:first-child){display:none}
+#panel{position:absolute;left:0;right:0;bottom:0;background:rgba(11,15,20,.9);border-radius:22px 22px 0 0;border-top:1px solid var(--line);padding:10px 12px calc(env(safe-area-inset-bottom) + 10px);display:flex;flex-direction:column;gap:7px}
+.row{display:flex;gap:7px;align-items:center}.row>button{flex:1}
+#move{font-size:23px;font-weight:800;color:var(--acc);flex:1}
+#eval{font-weight:700;font-variant-numeric:tabular-nums}
+#msg{font-size:13px;min-height:18px;color:var(--warn)}
+#info{font-size:12.5px;color:var(--mut);max-height:58px;overflow:auto}
+.sheet{position:fixed;inset:0;background:var(--bg);z-index:5;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:10px}
+#board{display:grid;grid-template-columns:repeat(8,1fr);width:min(100%,62vh);margin:auto;border:2px solid var(--line)}
+#board button{aspect-ratio:1;min-height:0;border:0;border-radius:0;padding:0;font-size:min(9vw,40px);line-height:1;background:#b58863;color:#000}
+#board button.l{background:#f0d9b5}
+#board button.q{outline:3px solid var(--bad);outline-offset:-3px}
+#pal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+#pal button{padding:0;font-size:30px;background:#8a9bb0;color:#000}
+#pal button.on{outline:3px solid var(--acc)}
+.pw{-webkit-text-fill-color:currentColor}
+</style>
+</head>
+<body>
+
+<section id="setup">
+  <h1>♞ Gemini Chess Vision</h1>
+  <p class="mut">Распознавание доски и фигур и расчёт ходов работают на самом телефоне. Ключ и интернет для этого не нужны.</p>
+  <button class="pri" id="enter">Открыть камеру</button>
+  <details>
+    <summary class="mut">Необязательно: ключ Groq для кнопки «Объяснить»</summary>
+    <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
+      <input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="API-ключ Groq (gsk_…)">
+      <input id="pin" type="password" autocomplete="new-password" placeholder="Пароль для хранения ключа (от 6 символов)">
+      <button id="check">Проверить подключение</button>
+      <div id="setupMsg" class="mut"></div>
+      <div id="modelBox" class="hide"><p class="mut">Модель для объяснений</p><select id="model"></select></div>
+      <button id="forget" class="hide">Удалить сохранённый ключ</button>
+    </div>
+  </details>
+  <p class="mut">Помощник предназначен для разбора и тренировки. В партии против человека без его согласия подсказки движка — нарушение правил.</p>
+  <p class="mut">Открытые компоненты: Stockfish.js (GPLv3), модели распознавания ChessCam © Pbatch (AGPL-3.0), TensorFlow.js (Apache-2.0), chess.js (BSD).</p>
+</section>
+
+<main id="app" class="hide">
+  <video id="video" playsinline muted autoplay></video>
+  <canvas id="overlay"></canvas>
+  <div id="top">
+    <span class="chip"><i class="dot" id="dot"></i><span id="status">Камера…</span></span>
+    <span style="flex:1"></span>
+    <button class="chip" id="settings">⚙</button>
+  </div>
+  <div id="evalbar"><div id="evalfill"></div></div>
+  <div id="panel">
+    <div class="row" id="head"><div id="move">—</div><div id="eval">оценка —</div><span class="mut">▾</span></div>
+    <div id="msg"></div>
+    <div id="info">Наведите камеру сверху на всю доску и нажмите «Старт».</div>
+    <div class="row"><button class="pri" id="start">▶ Старт анализа</button><button id="scan">⟳ Синхронизировать</button></div>
+    <div class="row"><button id="turn">Ход: белых</button><button id="side">Я: белые</button><button id="edit">✎ Позиция</button></div>
+    <div class="row"><button id="manual">⌗ Углы</button><button id="explain">💬 Объяснить</button><button id="undo">↶ Ход</button><button id="reset">↺ Сброс</button></div>
+  </div>
+</main>
+
+<section id="promo" class="sheet hide" style="justify-content:center">
+  <b>Пешка дошла до края. Какая фигура стоит на доске?</b>
+  <div class="row"><button data-p="q">Ферзь</button><button data-p="r">Ладья</button></div>
+  <div class="row"><button data-p="b">Слон</button><button data-p="n">Конь</button></div>
+</section>
+
+<section id="editor" class="sheet hide">
+  <b id="edTitle">Проверьте позицию</b>
+  <p class="mut">Выберите фигуру внизу и касайтесь клеток. Красная рамка — клетка не распознана.</p>
+  <div id="board"></div>
+  <div id="pal"></div>
+  <div class="row"><button id="rot">↻ Повернуть</button><button id="edTurn"></button><button id="startpos">Начальная</button></div>
+  <div id="edMsg" class="err"></div>
+  <div class="row"><button id="edCancel">Отмена</button><button class="pri" id="edOk">Позиция верна</button></div>
+</section>
+
+<!--CHESS-->
+<!--ENGINE-->
+<!--BRAIN-->
+<script>
+/*VISION*/
+/*BRAIN*/
+/*APP*/
+</script>
+</body>
+</html>
