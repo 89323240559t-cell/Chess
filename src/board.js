@@ -79,15 +79,17 @@ const Board = (() => {
     const Hi = inv(L.H), feet = dets.filter(d => d.score > .3).map(d => V.apply(Hi, ...anchor(d)));
     // если видны не все 7 рядов узлов, окно выбирается по фигурам и по рисунку клеток
     let best = null;
-    for (let a = u0 - (6 - su); a <= u0; a++) for (let b = v0 - (6 - sv); b <= v0; b++) {
+    // ложные точки (на фигурах) могут растянуть решётку, поэтому перебираются и соседние окна
+    for (let a = u0 - (6 - su) - 2; a <= u0 + 2; a++) for (let b = v0 - (6 - sv) - 2; b <= v0 + 2; b++) {
       const H = V.mul(L.H, [1, 0, a - 1, 0, 1, b - 1, 0, 0, 1]);
       const inside = feet.filter(f => f[0] > a - 1 && f[0] < a + 7 && f[1] > b - 1 && f[1] < b + 7).length;
-      const s = inside * 2 + checker(gray, H) / 10;
+      // крайние ряды обязаны чередоваться: рамка доски этого не делает
+      const s = edges(gray, H) * 20 + inside + checker(gray, H) / 20;
       if (!best || s > best.s) best = { s, H };
     }
     let H = orient(best.H);
     const fine = V.snap(gray, H, [.14, .09]);
-    if (fine) H = fine.H;
+    if (fine && checker(gray, fine.H) >= .9 * checker(gray, H)) H = fine.H;
     const quality = checker(gray, H);
     if (quality < 12) return null;
     return { H, n: L.n, quality, contrast: fine?.contrast || 0 };
@@ -111,6 +113,35 @@ const Board = (() => {
     const th = (a + b) / 2, ok = d.filter(o => (o.v > th) === (o.g ? b > a : a > b)).length / d.length;
     return ok > .75 ? Math.abs(a - b) * ok : 0;
   }
+  // доля клеток крайних рядов и колонок, правильно отличающихся от соседней внутренней клетки (0..4)
+  function edges(im, H) {
+    const cell = (i, j) => {
+      const v = [];
+      for (const [x, y] of [[.15, .15], [.5, .12], [.85, .15], [.12, .5], [.88, .5], [.15, .85], [.5, .88], [.85, .85]]) {
+        const p = V.apply(H, i + x, j + y);
+        if (p[0] >= 0 && p[1] >= 0 && p[0] < im.w - 1 && p[1] < im.h - 1) v.push(im.d[(p[1] | 0) * im.w + (p[0] | 0)]);
+      }
+      return v.length > 2 ? v.sort((a, b) => a - b)[v.length >> 1] : null;
+    };
+    const all = [];
+    for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) all.push(cell(i, j));
+    // знак и сила чередования берутся по центру доски
+    const diffs = [];
+    for (let j = 1; j < 7; j++) for (let i = 1; i < 6; i++) {
+      const a = all[j * 8 + i], c = all[j * 8 + i + 1];
+      if (a !== null && c !== null) diffs.push((i + j) & 1 ? a - c : c - a);
+    }
+    if (diffs.length < 15) return 0;
+    const typ = diffs.sort((a, b) => a - b)[diffs.length >> 1];
+    if (Math.abs(typ) < 8) return 0;
+    const ok = (i, j, ni, nj) => {
+      const a = all[j * 8 + i], c = all[nj * 8 + ni];
+      return a !== null && c !== null && ((i + j) & 1 ? a - c : c - a) / typ > .35 ? 1 : 0;
+    };
+    let total = 0;
+    for (let k = 0; k < 8; k++) total += ok(k, 0, k, 1) + ok(k, 7, k, 6) + ok(0, k, 1, k) + ok(7, k, 6, k);
+    return total / 8;
+  }
   // 64 клетки (ряды сверху вниз) x 12 классов
   function read(H, dets) {
     const Hi = inv(H), grid = Array.from({ length: 64 }, () => new Array(12).fill(0));
@@ -122,5 +153,20 @@ const Board = (() => {
     }
     return grid;
   }
-  return { lattice, find, read, inv, anchor, checker };
+  // три полосы доски крупным планом: на целой доске модель пропускает часть фигур.
+  // H в пикселях снимка img, pieces(img, roi) -> найденные фигуры
+  async function scan(img, H, pieces) {
+    const found = [];
+    for (const [v0, v1] of [[0, 3.2], [2.4, 5.6], [4.8, 8]]) {
+      const q = [[-.3, v0 - 1.1], [8.3, v0 - 1.1], [8.3, v1 + .3], [-.3, v1 + .3]].map(p => V.apply(H, ...p));
+      const xs = q.map(p => p[0]), ys = q.map(p => p[1]);
+      const x0 = Math.max(0, Math.min(...xs)), y0 = Math.max(0, Math.min(...ys));
+      const dets = await pieces(img, [x0, y0, Math.min(img.width, Math.max(...xs)) - x0, Math.min(img.height, Math.max(...ys)) - y0]);
+      const Hi = inv(H);
+      // фигуры, обрезанные краем половины, отбрасываются: они есть в соседней
+      found.push(...dets.filter(d => { const r = V.apply(Hi, ...anchor(d))[1]; return r >= v0 - .1 && r <= v1 + .1; }));
+    }
+    return found;
+  }
+  return { scan, lattice, find, read, inv, anchor, checker, edges };
 })();

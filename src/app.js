@@ -154,7 +154,7 @@ let prevPyr = null, pts = [], frameNo = 0;
 const pending = [];   // накопители движения камеры, пока модель думает
 
 function grab() {
-  const k = 480 / Math.max(video.videoWidth, video.videoHeight);
+  const k = Math.min(1, 800 / Math.max(video.videoWidth, video.videoHeight));
   const w = Math.round(video.videoWidth * k), h = Math.round(video.videoHeight * k);
   if (proc.width !== w || proc.height !== h) { proc.width = w; proc.height = h; prevPyr = null; }
   pctx.drawImage(video, 0, 0, w, h);
@@ -187,13 +187,13 @@ function tick() {
   }
   prevPyr = pyr;
   lastGray = im;
-  if (S.H) {
-    const sn = V.snap(im, S.H, frameNo % 8 === 0 ? [.3, .12] : [.14]);
+  if (S.H && frameNo % 3 === 0) {
+    const sn = V.snap(im, S.H, frameNo % 24 === 0 ? [.3, .12] : [.14]);
     if (sn && (!S.contrast || sn.contrast === S.contrast)) {
       S.H = steady(S.H, sn.H); S.lockN = sn.n; S.contrast = sn.contrast; S.lastLock = Date.now();
     } else S.lockN = 0;
-    if (S.lockN >= 28) S.lastStrong = Date.now();
-    if (Date.now() - S.lastLock > 2500 || Date.now() - S.lastStrong > 3500) loseBoard();
+    if (S.lockN >= 18) S.lastStrong = Date.now();
+    if (Date.now() - S.lastLock > 2500 || Date.now() - S.lastStrong > 6000) loseBoard();
   }
   if (pts.length < 45 || frameNo % 20 === 0) pts = V.corners(im, S.H ? boardArea(S.H) : null);
   setStatus();
@@ -212,7 +212,7 @@ function loop() {
   const t = performance.now();
   try { tick(); } catch (e) { console.error(e); say('Ошибка обработки кадра: ' + e.message); }
   draw();
-  setTimeout(() => requestAnimationFrame(loop), Math.max(0, 55 - (performance.now() - t)));
+  setTimeout(() => requestAnimationFrame(loop), Math.max(0, 90 - (performance.now() - t)));
 }
 
 /* ================= восприятие: локальные нейросети ================= */
@@ -246,10 +246,10 @@ async function verifyGrid() {
     const x0 = Math.max(0, Math.min(...xs) - w * m), y0 = Math.max(0, Math.min(...ys) - h * m);
     const roi = [x0, y0, Math.min(hi.width - x0, w * (1 + 2 * m)), Math.min(hi.height - y0, h * (1 + 2 * m))];
     const found = await Brain.corners(hi, roi);
-    if (found.length < 25 || !S.H) return;
+    if (found.length < 20 || !S.H) return;
     const dets = (await Brain.pieces(hi, roi)).map(d => scaleDet(d, f));
     const b = Board.find(found.map(p => [p[0] * f, p[1] * f]), dets, gray);
-    if (!b || b.n < 30 || acc.broken || !S.H) return;
+    if (!b || b.n < 24 || acc.broken || !S.H) return;
     const quad = [[0, 0], [8, 0], [8, 8], [0, 8]];
     const now = V.mul(acc.M, b.H), a = quad.map(p => V.apply(S.H, ...p)), c = quad.map(p => V.apply(now, ...p));
     // сопоставляем углы по близости, чтобы названия клеток не поменялись
@@ -311,15 +311,15 @@ async function look() {
   const moving = prevPatch && V.diff(patch, prevPatch).filter(v => v > .4).length > 0;
   prevPatch = patch;
   if (moving) { lastMotion = Date.now(); S.paused = 'Движение над доской: жду'; return; }
-  const cs = [[0, 0], [8, 0], [8, 8], [0, 8]].map(p => V.apply(H, ...p).map(v => v / f));
+  const Hh = V.mul([1 / f, 0, 0, 0, 1 / f, 0, 0, 0, 1], H);   // сетка в пикселях крупного кадра
+  const cs = [[0, 0], [8, 0], [8, 8], [0, 8]].map(p => V.apply(Hh, ...p));
   const xs = cs.map(p => p[0]), ys = cs.map(p => p[1]);
   const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
-  // два чуть разных кадрирования по очереди уменьшают случайные ошибки модели
-  const [mx, mt, mb] = S.reads % 2 ? [.2, .25, .2] : [.05, .12, .05];
-  const x0 = Math.max(0, Math.min(...xs) - w * mx), y0 = Math.max(0, Math.min(...ys) - h * mt);
-  const dets = await Brain.pieces(hi, [x0, y0, Math.min(hi.width - x0, w * (1 + 2 * mx)), Math.min(hi.height - y0, h * (1 + mt + mb))]);
-  const grid = Board.read(H, dets.map(d => scaleDet(d, f)));
-  S.probs = S.probs ? S.probs.map((c, i) => c.map((v, k) => .5 * v + .5 * grid[i][k])) : grid;
+  const x0 = Math.max(0, Math.min(...xs) - w * .05), y0 = Math.max(0, Math.min(...ys) - h * .15);
+  // вся доска плюс три полосы крупным планом
+  const dets = (await Brain.pieces(hi, [x0, y0, Math.min(hi.width - x0, w * 1.1), Math.min(hi.height - y0, h * 1.22)])).concat(await Board.scan(hi, Hh, Brain.pieces));
+  const grid = Board.read(Hh, dets);
+  S.probs = S.probs ? S.probs.map((c, i) => c.map((v, k) => .35 * v + .65 * grid[i][k])) : grid;
   S.reads++; S.paused = '';
   if (S.reads >= 3) judge();
 }
@@ -394,11 +394,20 @@ function bestRot(seen, game) {
   return best;
 }
 
+// начальная расстановка: пустые ряды пусты, цвета не перепутаны, не более 6 фигур не разглядено
+function startLike(seen, exp) {
+  let wrong = 0, missing = 0;
+  seen.forEach((v, i) => {
+    if (v === 'w' || v === 'b') { if (v !== exp[i]) wrong++; }
+    else if (exp[i] !== '.') missing++;
+  });
+  return wrong <= 1 && missing <= 6;
+}
 // привязка увиденного к истории: продолжить сохранённую партию или начать новую с начальной расстановки
 function sync(seen) {
   const fresh = new Chess();
   const s = bestRot(seen, fresh), g = S.game && bestRot(seen, S.game);
-  if (s.n <= 1 && (!g || s.n <= g.n)) {
+  if (startLike(seen, colours(fresh, s.rot)) && (!g || s.n <= g.n)) {
     if (!S.game || S.game.history().length) newGame(fresh);
     S.rot = s.rot;
   } else if (g && g.n <= 2) S.rot = g.rot;
@@ -413,7 +422,7 @@ function newGame(game) { S.game = game; S.turn = game.turn(); S.lastMove = ''; S
 
 // подходит ли ход к увиденному: изменившиеся клетки обязаны совпасть, остальные не должны отличаться от прежней картины
 function fits(seen, before, after) {
-  let changed = 0, noise = 0, weak = 0;
+  let changed = 0, noise = 0, weak = 0, missed = 0;
   for (let i = 0; i < 64; i++) {
     if (before[i] !== after[i]) {
       if (seen[i] !== after[i]) {
@@ -422,9 +431,13 @@ function fits(seen, before, after) {
       }
       changed++;
     }
-    else if (seen[i] !== after[i] && seen[i] !== S.base[i]) { if (seen[i] !== '?') return false; noise++; }
+    else if (seen[i] !== after[i] && seen[i] !== S.base[i]) {
+      // стоящую фигуру модель иногда не замечает; чужой цвет или фигура на пустой клетке недопустимы
+      if (after[i] !== '.' && (seen[i] === '.' || seen[i] === '?')) { if (++missed > 4) return false; }
+      else if (seen[i] !== '?' || ++noise > 2) return false;
+    }
   }
-  return changed > 0 && noise <= 2;
+  return changed > 0;
 }
 function matches(seen, game, depth) {
   const hits = [], before = colours(game, S.rot);
@@ -453,7 +466,8 @@ function judge() {
     if (g.n <= 3) S.rot = g.rot;
   }
   const expected = colours(S.game, S.rot);
-  const off = differs(seen, expected).filter(i => seen[i] !== S.base[i] && seen[i] !== '?');
+  // пропавшая фигура сама по себе не ход: любой ход даёт фигуру там, где её не ждали
+  const off = differs(seen, expected).filter(i => seen[i] !== S.base[i] && seen[i] !== '?' && seen[i] !== '.');
   if (!off.length) { S.cand = null; S.offSince = 0; return; }
   if (off.length > 8) { S.paused = 'Доска перекрыта или фигуры сдвинуты: жду'; S.cand = null; S.offSince ||= now; return; }
   if (!S.offSince) S.offSince = now;
@@ -474,7 +488,7 @@ function judge() {
   if (S.cand?.id !== id) { S.cand = { id, n: 1, since: now }; return; }
   S.cand.n++;
   const unsure = moves.some(m => seen[cellIndex(m.to)] === '?');
-  if (S.cand.n < (unsure ? 5 : 3) || now - S.cand.since < (unsure ? 3000 : kind === 'one' ? 900 : 2000)) return;
+  if (S.cand.n < (unsure ? 3 : 2) || now - S.cand.since < (unsure ? 3000 : kind === 'one' ? 900 : 2000)) return;
   if (kind === 'redo') S.game.undo();
   const last = moves[moves.length - 1];
   S.cand = null; S.offSince = 0;
@@ -714,10 +728,14 @@ function setStatus() {
             : S.paused ? ['Жду', 'var(--warn)']
               : S.synced ? [`Слежу за партией · узлы ${S.lockN}/49`, 'var(--acc)'] : ['Читаю позицию…', 'var(--warn)'];
   $('status').textContent = t; $('dot').style.background = col;
+  // доска уже не та, что в партии: старую подсказку не показываем, чтобы не сходить дважды
+  const reading = S.synced && S.offSince && Date.now() - S.offSince > 1200;
+  if (reading) { $('move').textContent = 'читаю ход…'; wasReading = true; }
+  else if (wasReading) { wasReading = false; showResult(); }
   const p = S.running && S.paused ? S.paused : '';
   if (p !== shownPause) { if (p || $('msg').textContent === shownPause) say(p); shownPause = p; }
 }
-let shownPause = '';
+let shownPause = '', wasReading = false;
 const say = t => { $('msg').textContent = t; };
 
 /* ================= редактор позиции ================= */

@@ -231,11 +231,18 @@ const V = (() => {
     if (Math.max(...is) - Math.min(...is) < 3 || Math.max(...js) - Math.min(...js) < 3) return null;
     return { H: r.H, n: r.inliers.length, contrast: major };
   }
+  // наибольшее смещение угла доски в долях клетки
+  function drift(a, b) {
+    const q = [[0, 0], [8, 0], [8, 8], [0, 8]], pa = q.map(p => apply(a, ...p)), pb = q.map(p => apply(b, ...p));
+    const side = i => Math.hypot(pa[i][0] - pa[(i + 1) % 4][0], pa[i][1] - pa[(i + 1) % 4][1]) / 8;
+    return Math.max(...pa.map((p, i) => Math.hypot(p[0] - pb[i][0], p[1] - pb[i][1]) / Math.min(side(i), side((i + 3) % 4))));
+  }
   function snap(im, H, radii = [.2]) {
     let cur = H, res = null;
     for (const r of radii) {
       const s = snapOnce(im, cur, r);
-      if (s) { cur = s.H; res = s; }
+      // поправка по части узлов не должна уводить углы доски: это признак неверной подгонки
+      if (s && drift(H, s.H) < .45) { cur = s.H; res = s; }
     }
     return res;
   }
@@ -424,15 +431,17 @@ const Board = (() => {
     const Hi = inv(L.H), feet = dets.filter(d => d.score > .3).map(d => V.apply(Hi, ...anchor(d)));
     // если видны не все 7 рядов узлов, окно выбирается по фигурам и по рисунку клеток
     let best = null;
-    for (let a = u0 - (6 - su); a <= u0; a++) for (let b = v0 - (6 - sv); b <= v0; b++) {
+    // ложные точки (на фигурах) могут растянуть решётку, поэтому перебираются и соседние окна
+    for (let a = u0 - (6 - su) - 2; a <= u0 + 2; a++) for (let b = v0 - (6 - sv) - 2; b <= v0 + 2; b++) {
       const H = V.mul(L.H, [1, 0, a - 1, 0, 1, b - 1, 0, 0, 1]);
       const inside = feet.filter(f => f[0] > a - 1 && f[0] < a + 7 && f[1] > b - 1 && f[1] < b + 7).length;
-      const s = inside * 2 + checker(gray, H) / 10;
+      // крайние ряды обязаны чередоваться: рамка доски этого не делает
+      const s = edges(gray, H) * 20 + inside + checker(gray, H) / 20;
       if (!best || s > best.s) best = { s, H };
     }
     let H = orient(best.H);
     const fine = V.snap(gray, H, [.14, .09]);
-    if (fine) H = fine.H;
+    if (fine && checker(gray, fine.H) >= .9 * checker(gray, H)) H = fine.H;
     const quality = checker(gray, H);
     if (quality < 12) return null;
     return { H, n: L.n, quality, contrast: fine?.contrast || 0 };
@@ -456,6 +465,35 @@ const Board = (() => {
     const th = (a + b) / 2, ok = d.filter(o => (o.v > th) === (o.g ? b > a : a > b)).length / d.length;
     return ok > .75 ? Math.abs(a - b) * ok : 0;
   }
+  // доля клеток крайних рядов и колонок, правильно отличающихся от соседней внутренней клетки (0..4)
+  function edges(im, H) {
+    const cell = (i, j) => {
+      const v = [];
+      for (const [x, y] of [[.15, .15], [.5, .12], [.85, .15], [.12, .5], [.88, .5], [.15, .85], [.5, .88], [.85, .85]]) {
+        const p = V.apply(H, i + x, j + y);
+        if (p[0] >= 0 && p[1] >= 0 && p[0] < im.w - 1 && p[1] < im.h - 1) v.push(im.d[(p[1] | 0) * im.w + (p[0] | 0)]);
+      }
+      return v.length > 2 ? v.sort((a, b) => a - b)[v.length >> 1] : null;
+    };
+    const all = [];
+    for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) all.push(cell(i, j));
+    // знак и сила чередования берутся по центру доски
+    const diffs = [];
+    for (let j = 1; j < 7; j++) for (let i = 1; i < 6; i++) {
+      const a = all[j * 8 + i], c = all[j * 8 + i + 1];
+      if (a !== null && c !== null) diffs.push((i + j) & 1 ? a - c : c - a);
+    }
+    if (diffs.length < 15) return 0;
+    const typ = diffs.sort((a, b) => a - b)[diffs.length >> 1];
+    if (Math.abs(typ) < 8) return 0;
+    const ok = (i, j, ni, nj) => {
+      const a = all[j * 8 + i], c = all[nj * 8 + ni];
+      return a !== null && c !== null && ((i + j) & 1 ? a - c : c - a) / typ > .35 ? 1 : 0;
+    };
+    let total = 0;
+    for (let k = 0; k < 8; k++) total += ok(k, 0, k, 1) + ok(k, 7, k, 6) + ok(0, k, 1, k) + ok(7, k, 6, k);
+    return total / 8;
+  }
   // 64 клетки (ряды сверху вниз) x 12 классов
   function read(H, dets) {
     const Hi = inv(H), grid = Array.from({ length: 64 }, () => new Array(12).fill(0));
@@ -467,7 +505,22 @@ const Board = (() => {
     }
     return grid;
   }
-  return { lattice, find, read, inv, anchor, checker };
+  // три полосы доски крупным планом: на целой доске модель пропускает часть фигур.
+  // H в пикселях снимка img, pieces(img, roi) -> найденные фигуры
+  async function scan(img, H, pieces) {
+    const found = [];
+    for (const [v0, v1] of [[0, 3.2], [2.4, 5.6], [4.8, 8]]) {
+      const q = [[-.3, v0 - 1.1], [8.3, v0 - 1.1], [8.3, v1 + .3], [-.3, v1 + .3]].map(p => V.apply(H, ...p));
+      const xs = q.map(p => p[0]), ys = q.map(p => p[1]);
+      const x0 = Math.max(0, Math.min(...xs)), y0 = Math.max(0, Math.min(...ys));
+      const dets = await pieces(img, [x0, y0, Math.min(img.width, Math.max(...xs)) - x0, Math.min(img.height, Math.max(...ys)) - y0]);
+      const Hi = inv(H);
+      // фигуры, обрезанные краем половины, отбрасываются: они есть в соседней
+      found.push(...dets.filter(d => { const r = V.apply(Hi, ...anchor(d))[1]; return r >= v0 - .1 && r <= v1 + .1; }));
+    }
+    return found;
+  }
+  return { scan, lattice, find, read, inv, anchor, checker, edges };
 })();
 
 'use strict';
@@ -626,7 +679,7 @@ let prevPyr = null, pts = [], frameNo = 0;
 const pending = [];   // накопители движения камеры, пока модель думает
 
 function grab() {
-  const k = 480 / Math.max(video.videoWidth, video.videoHeight);
+  const k = Math.min(1, 800 / Math.max(video.videoWidth, video.videoHeight));
   const w = Math.round(video.videoWidth * k), h = Math.round(video.videoHeight * k);
   if (proc.width !== w || proc.height !== h) { proc.width = w; proc.height = h; prevPyr = null; }
   pctx.drawImage(video, 0, 0, w, h);
@@ -659,13 +712,13 @@ function tick() {
   }
   prevPyr = pyr;
   lastGray = im;
-  if (S.H) {
-    const sn = V.snap(im, S.H, frameNo % 8 === 0 ? [.3, .12] : [.14]);
+  if (S.H && frameNo % 3 === 0) {
+    const sn = V.snap(im, S.H, frameNo % 24 === 0 ? [.3, .12] : [.14]);
     if (sn && (!S.contrast || sn.contrast === S.contrast)) {
       S.H = steady(S.H, sn.H); S.lockN = sn.n; S.contrast = sn.contrast; S.lastLock = Date.now();
     } else S.lockN = 0;
-    if (S.lockN >= 28) S.lastStrong = Date.now();
-    if (Date.now() - S.lastLock > 2500 || Date.now() - S.lastStrong > 3500) loseBoard();
+    if (S.lockN >= 18) S.lastStrong = Date.now();
+    if (Date.now() - S.lastLock > 2500 || Date.now() - S.lastStrong > 6000) loseBoard();
   }
   if (pts.length < 45 || frameNo % 20 === 0) pts = V.corners(im, S.H ? boardArea(S.H) : null);
   setStatus();
@@ -684,7 +737,7 @@ function loop() {
   const t = performance.now();
   try { tick(); } catch (e) { console.error(e); say('Ошибка обработки кадра: ' + e.message); }
   draw();
-  setTimeout(() => requestAnimationFrame(loop), Math.max(0, 55 - (performance.now() - t)));
+  setTimeout(() => requestAnimationFrame(loop), Math.max(0, 90 - (performance.now() - t)));
 }
 
 /* ================= восприятие: локальные нейросети ================= */
@@ -718,10 +771,10 @@ async function verifyGrid() {
     const x0 = Math.max(0, Math.min(...xs) - w * m), y0 = Math.max(0, Math.min(...ys) - h * m);
     const roi = [x0, y0, Math.min(hi.width - x0, w * (1 + 2 * m)), Math.min(hi.height - y0, h * (1 + 2 * m))];
     const found = await Brain.corners(hi, roi);
-    if (found.length < 25 || !S.H) return;
+    if (found.length < 20 || !S.H) return;
     const dets = (await Brain.pieces(hi, roi)).map(d => scaleDet(d, f));
     const b = Board.find(found.map(p => [p[0] * f, p[1] * f]), dets, gray);
-    if (!b || b.n < 30 || acc.broken || !S.H) return;
+    if (!b || b.n < 24 || acc.broken || !S.H) return;
     const quad = [[0, 0], [8, 0], [8, 8], [0, 8]];
     const now = V.mul(acc.M, b.H), a = quad.map(p => V.apply(S.H, ...p)), c = quad.map(p => V.apply(now, ...p));
     // сопоставляем углы по близости, чтобы названия клеток не поменялись
@@ -783,15 +836,15 @@ async function look() {
   const moving = prevPatch && V.diff(patch, prevPatch).filter(v => v > .4).length > 0;
   prevPatch = patch;
   if (moving) { lastMotion = Date.now(); S.paused = 'Движение над доской: жду'; return; }
-  const cs = [[0, 0], [8, 0], [8, 8], [0, 8]].map(p => V.apply(H, ...p).map(v => v / f));
+  const Hh = V.mul([1 / f, 0, 0, 0, 1 / f, 0, 0, 0, 1], H);   // сетка в пикселях крупного кадра
+  const cs = [[0, 0], [8, 0], [8, 8], [0, 8]].map(p => V.apply(Hh, ...p));
   const xs = cs.map(p => p[0]), ys = cs.map(p => p[1]);
   const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
-  // два чуть разных кадрирования по очереди уменьшают случайные ошибки модели
-  const [mx, mt, mb] = S.reads % 2 ? [.2, .25, .2] : [.05, .12, .05];
-  const x0 = Math.max(0, Math.min(...xs) - w * mx), y0 = Math.max(0, Math.min(...ys) - h * mt);
-  const dets = await Brain.pieces(hi, [x0, y0, Math.min(hi.width - x0, w * (1 + 2 * mx)), Math.min(hi.height - y0, h * (1 + mt + mb))]);
-  const grid = Board.read(H, dets.map(d => scaleDet(d, f)));
-  S.probs = S.probs ? S.probs.map((c, i) => c.map((v, k) => .5 * v + .5 * grid[i][k])) : grid;
+  const x0 = Math.max(0, Math.min(...xs) - w * .05), y0 = Math.max(0, Math.min(...ys) - h * .15);
+  // вся доска плюс три полосы крупным планом
+  const dets = (await Brain.pieces(hi, [x0, y0, Math.min(hi.width - x0, w * 1.1), Math.min(hi.height - y0, h * 1.22)])).concat(await Board.scan(hi, Hh, Brain.pieces));
+  const grid = Board.read(Hh, dets);
+  S.probs = S.probs ? S.probs.map((c, i) => c.map((v, k) => .35 * v + .65 * grid[i][k])) : grid;
   S.reads++; S.paused = '';
   if (S.reads >= 3) judge();
 }
@@ -866,11 +919,20 @@ function bestRot(seen, game) {
   return best;
 }
 
+// начальная расстановка: пустые ряды пусты, цвета не перепутаны, не более 6 фигур не разглядено
+function startLike(seen, exp) {
+  let wrong = 0, missing = 0;
+  seen.forEach((v, i) => {
+    if (v === 'w' || v === 'b') { if (v !== exp[i]) wrong++; }
+    else if (exp[i] !== '.') missing++;
+  });
+  return wrong <= 1 && missing <= 6;
+}
 // привязка увиденного к истории: продолжить сохранённую партию или начать новую с начальной расстановки
 function sync(seen) {
   const fresh = new Chess();
   const s = bestRot(seen, fresh), g = S.game && bestRot(seen, S.game);
-  if (s.n <= 1 && (!g || s.n <= g.n)) {
+  if (startLike(seen, colours(fresh, s.rot)) && (!g || s.n <= g.n)) {
     if (!S.game || S.game.history().length) newGame(fresh);
     S.rot = s.rot;
   } else if (g && g.n <= 2) S.rot = g.rot;
@@ -885,7 +947,7 @@ function newGame(game) { S.game = game; S.turn = game.turn(); S.lastMove = ''; S
 
 // подходит ли ход к увиденному: изменившиеся клетки обязаны совпасть, остальные не должны отличаться от прежней картины
 function fits(seen, before, after) {
-  let changed = 0, noise = 0, weak = 0;
+  let changed = 0, noise = 0, weak = 0, missed = 0;
   for (let i = 0; i < 64; i++) {
     if (before[i] !== after[i]) {
       if (seen[i] !== after[i]) {
@@ -894,9 +956,13 @@ function fits(seen, before, after) {
       }
       changed++;
     }
-    else if (seen[i] !== after[i] && seen[i] !== S.base[i]) { if (seen[i] !== '?') return false; noise++; }
+    else if (seen[i] !== after[i] && seen[i] !== S.base[i]) {
+      // стоящую фигуру модель иногда не замечает; чужой цвет или фигура на пустой клетке недопустимы
+      if (after[i] !== '.' && (seen[i] === '.' || seen[i] === '?')) { if (++missed > 4) return false; }
+      else if (seen[i] !== '?' || ++noise > 2) return false;
+    }
   }
-  return changed > 0 && noise <= 2;
+  return changed > 0;
 }
 function matches(seen, game, depth) {
   const hits = [], before = colours(game, S.rot);
@@ -925,7 +991,8 @@ function judge() {
     if (g.n <= 3) S.rot = g.rot;
   }
   const expected = colours(S.game, S.rot);
-  const off = differs(seen, expected).filter(i => seen[i] !== S.base[i] && seen[i] !== '?');
+  // пропавшая фигура сама по себе не ход: любой ход даёт фигуру там, где её не ждали
+  const off = differs(seen, expected).filter(i => seen[i] !== S.base[i] && seen[i] !== '?' && seen[i] !== '.');
   if (!off.length) { S.cand = null; S.offSince = 0; return; }
   if (off.length > 8) { S.paused = 'Доска перекрыта или фигуры сдвинуты: жду'; S.cand = null; S.offSince ||= now; return; }
   if (!S.offSince) S.offSince = now;
@@ -946,7 +1013,7 @@ function judge() {
   if (S.cand?.id !== id) { S.cand = { id, n: 1, since: now }; return; }
   S.cand.n++;
   const unsure = moves.some(m => seen[cellIndex(m.to)] === '?');
-  if (S.cand.n < (unsure ? 5 : 3) || now - S.cand.since < (unsure ? 3000 : kind === 'one' ? 900 : 2000)) return;
+  if (S.cand.n < (unsure ? 3 : 2) || now - S.cand.since < (unsure ? 3000 : kind === 'one' ? 900 : 2000)) return;
   if (kind === 'redo') S.game.undo();
   const last = moves[moves.length - 1];
   S.cand = null; S.offSince = 0;
@@ -1186,10 +1253,14 @@ function setStatus() {
             : S.paused ? ['Жду', 'var(--warn)']
               : S.synced ? [`Слежу за партией · узлы ${S.lockN}/49`, 'var(--acc)'] : ['Читаю позицию…', 'var(--warn)'];
   $('status').textContent = t; $('dot').style.background = col;
+  // доска уже не та, что в партии: старую подсказку не показываем, чтобы не сходить дважды
+  const reading = S.synced && S.offSince && Date.now() - S.offSince > 1200;
+  if (reading) { $('move').textContent = 'читаю ход…'; wasReading = true; }
+  else if (wasReading) { wasReading = false; showResult(); }
   const p = S.running && S.paused ? S.paused : '';
   if (p !== shownPause) { if (p || $('msg').textContent === shownPause) say(p); shownPause = p; }
 }
-let shownPause = '';
+let shownPause = '', wasReading = false;
 const say = t => { $('msg').textContent = t; };
 
 /* ================= редактор позиции ================= */

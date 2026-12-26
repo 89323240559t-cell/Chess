@@ -231,11 +231,18 @@ const V = (() => {
     if (Math.max(...is) - Math.min(...is) < 3 || Math.max(...js) - Math.min(...js) < 3) return null;
     return { H: r.H, n: r.inliers.length, contrast: major };
   }
+  // наибольшее смещение угла доски в долях клетки
+  function drift(a, b) {
+    const q = [[0, 0], [8, 0], [8, 8], [0, 8]], pa = q.map(p => apply(a, ...p)), pb = q.map(p => apply(b, ...p));
+    const side = i => Math.hypot(pa[i][0] - pa[(i + 1) % 4][0], pa[i][1] - pa[(i + 1) % 4][1]) / 8;
+    return Math.max(...pa.map((p, i) => Math.hypot(p[0] - pb[i][0], p[1] - pb[i][1]) / Math.min(side(i), side((i + 3) % 4))));
+  }
   function snap(im, H, radii = [.2]) {
     let cur = H, res = null;
     for (const r of radii) {
       const s = snapOnce(im, cur, r);
-      if (s) { cur = s.H; res = s; }
+      // поправка по части узлов не должна уводить углы доски: это признак неверной подгонки
+      if (s && drift(H, s.H) < .45) { cur = s.H; res = s; }
     }
     return res;
   }
